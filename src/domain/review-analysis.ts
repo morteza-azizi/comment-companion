@@ -1,6 +1,7 @@
 import type { ReviewContext, WineContext } from "./wine-context";
 import {
   DIMENSION_LABEL,
+  FLAVOR_TAG_WORDS,
   INSIGHT_DIMENSION,
   INSIGHT_PATTERNS,
   NEGATIVE_WORDS,
@@ -53,6 +54,8 @@ export interface ReviewAnalysis {
   hedged: Observation[];
   /** The reviewer says a comparison ("reminds me of ...") with their own words. */
   comparisons: Insight[];
+  /** Vivino flavour tags the reviewer clicked, listed without punctuation ("leather oak tobacco"). */
+  flavorTags: string[];
   sentiment: Sentiment;
   /** Only praise or filler; nothing specific to respond to. */
   isGeneric: boolean;
@@ -172,16 +175,18 @@ export function findObservations(text: string): Observation[] {
     }
     accepted.sort((a, b) => a.start - b.start);
 
-    // Merge neighbours that describe the same theme ("fresh and crisp").
-    const merged: RawMatch[] = [];
+    // Merge neighbours that describe the same theme ("fresh and crisp"), at
+    // most two terms, so a quote stays short enough to read in a comment.
+    const merged: (RawMatch & { terms: number })[] = [];
     for (const match of accepted) {
       const previous = merged[merged.length - 1];
       const gap = previous ? sentence.text.slice(previous.end, match.start) : "";
-      if (previous && previous.theme === match.theme && /^(?:\s|,|and|&)*$/i.test(gap) && gap.length <= 6) {
+      if (previous && previous.terms < 2 && previous.theme === match.theme && /^(?:\s|,|and|&)*$/i.test(gap) && gap.length <= 6) {
+        previous.terms += 1;
         previous.end = match.end;
         if (previous.direction === "neutral") previous.direction = match.direction;
       } else {
-        merged.push({ ...match });
+        merged.push({ ...match, terms: 1 });
       }
     }
 
@@ -277,20 +282,73 @@ function sentimentOf(text: string, rating?: number): Sentiment {
 
 const quote = (phrase: string): string => `“${phrase}”`;
 
+/**
+ * Finds runs of 3+ lowercase Vivino flavour-tag words with nothing but spaces
+ * between them, and blanks them out (same length, so positions stay valid).
+ * Prose like "dark fruit, oak and spice" is left alone: it has punctuation.
+ */
+export function splitFlavorTags(text: string): { prose: string; tags: string[] } {
+  const tags: string[] = [];
+  let prose = text;
+  for (const match of text.matchAll(/(?:^|(?<=[\s.,!?;:]))(?:[a-z]+(?:[ \t]+|$)){3,}/gm)) {
+    // Tags are appended at the end of a line, never in the middle of a sentence.
+    const after = text[(match.index ?? 0) + match[0].length];
+    if (after !== undefined && !/[\n.!?]/.test(after)) continue;
+    const words = match[0].trim().split(/\s+/);
+    let runStart = -1;
+    const runs: [number, number][] = [];
+    words.forEach((word, index) => {
+      if (FLAVOR_TAG_WORDS.has(word)) {
+        if (runStart === -1) runStart = index;
+      } else {
+        if (runStart !== -1) runs.push([runStart, index]);
+        runStart = -1;
+      }
+    });
+    if (runStart !== -1) runs.push([runStart, words.length]);
+    for (const [from, to] of runs) {
+      if (to !== words.length) continue;
+      const run = words.slice(from, to);
+      if (run.length < 3) continue;
+      const phrase = run.join(" ");
+      const at = prose.indexOf(phrase, match.index ?? 0);
+      if (at === -1) continue;
+      prose = `${prose.slice(0, at)}.${" ".repeat(phrase.length - 1)}${prose.slice(at + phrase.length)}`;
+      // Keep multi-word tags together ("red fruit", "forest floor").
+      for (let i = 0; i < run.length; i += 1) {
+        const word = run[i] as string;
+        const next = run[i + 1];
+        if (next && /^(?:red|black|dark|dried|stone|green|white|forest|sour|box)$/.test(word)) {
+          tags.push(`${word} ${next}`);
+          i += 1;
+        } else if (!tags.includes(word)) {
+          tags.push(word);
+        }
+      }
+    }
+  }
+  return { prose, tags: [...new Set(tags)] };
+}
+
 export function analyzeReview(review: ReviewContext, wine: WineContext = {}): ReviewAnalysis {
-  const text = (review.text ?? "").replace(/\s+/g, " ").trim();
+  const raw = review.text ?? "";
+  const text = raw.replace(/\s+/g, " ").trim();
   const wordCount = text ? text.split(" ").length : 0;
   const truncated = /(?:…|\.\.\.|\b(?:read|see|show) more)\s*$/i.test(text);
 
-  const observations = findObservations(text);
+  // Tag runs are found on the raw text, where line breaks still mark them.
+  const split = splitFlavorTags(raw);
+  const flavorTags = split.tags;
+  const prose = split.prose.replace(/\s+/g, " ").trim();
+  const observations = findObservations(prose);
   const allInsights = findInsights(text);
   const comparisons = allInsights.filter((item) => item.kind === "comparison");
   const insights = allInsights.filter((item) => item.kind !== "comparison");
-  const contrasts = findContrasts(text, observations);
+  const contrasts = findContrasts(prose, observations);
   const hedged = observations.filter((item) => item.hedged);
   const sentiment = sentimentOf(text, review.rating);
 
-  const hasSignal = observations.length > 0 || allInsights.length > 0;
+  const hasSignal = observations.length > 0 || allInsights.length > 0 || flavorTags.length >= 3;
   const isGeneric = !hasSignal && contentWordCount(text) < 6;
   const hasUnrecognizedDetail = !hasSignal && !isGeneric;
 
@@ -298,6 +356,7 @@ export function analyzeReview(review: ReviewContext, wine: WineContext = {}): Re
   for (const item of observations.slice(0, 4)) {
     facts.push(`Says ${quote(item.phrase)} (${THEME_LABEL[item.theme]})`);
   }
+  if (flavorTags.length > 0) facts.push(`Picked flavour tags: ${flavorTags.join(", ")}`);
   for (const item of [...insights, ...comparisons].slice(0, 3)) {
     facts.push(`Mentions ${quote(item.phrase)} (${DIMENSION_LABEL[INSIGHT_DIMENSION[item.kind]]})`);
   }
@@ -321,7 +380,7 @@ export function analyzeReview(review: ReviewContext, wine: WineContext = {}): Re
     }
   }
 
-  const unknowns = unknownsFor(text, allInsights, observations.length > 0, review, wine);
+  const unknowns = unknownsFor(text, allInsights, observations.length > 0 || flavorTags.length > 0, review, wine);
 
   return {
     text,
@@ -332,6 +391,7 @@ export function analyzeReview(review: ReviewContext, wine: WineContext = {}): Re
     contrasts,
     hedged,
     comparisons,
+    flavorTags,
     sentiment,
     isGeneric,
     hasUnrecognizedDetail,

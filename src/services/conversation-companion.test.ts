@@ -287,13 +287,97 @@ describe("suggest — repetition", () => {
     expect(suggest(input(otherTannins), { uses, now }).recommendation).toBe("ASK_SPECIFIC_QUESTION");
   });
 
-  it("every comment it writes passes its own quality gate", () => {
+  it("every comment it writes passes its own quality gate, in every tone and with every fact", () => {
+    const TOAST = / (?:Cheers!|Prost!|Proost!|Santé !|¡Salud!|Salute!)$/;
+    const withFacts = { wine: { ...input("").wine, region: "Ribera del Duero", ratingCount: 12, price: { amount: 18.84, currency: "EUR" } } };
     for (const text of CORPUS) {
-      const data = input(text);
-      const result = suggest(data);
-      if (!result.comment || !result.candidate) continue;
-      const gate = checkQuality(result.comment, { candidate: result.candidate, input: data, analysis: result.analysis });
-      expect(gate.failures, `${text} -> ${result.comment}`).toEqual([]);
+      for (const tone of ["remark", "mix", "question"] as const) {
+        for (const fact of [undefined, "none", "price", "ratings", "vintage", "region"] as const) {
+          const data = input(text, withFacts);
+          const result = suggest(data, { tone, fact });
+          if (!result.comment || !result.candidate) continue;
+          const body = result.comment.replace(TOAST, "");
+          const gate = checkQuality(body, { candidate: result.candidate, input: data, analysis: result.analysis });
+          expect(gate.failures, `${tone}/${fact}: ${text} -> ${result.comment}`).toEqual([]);
+        }
+      }
     }
+  });
+});
+
+// Shapes taken from real Vivino community reviews (wine page, Dec 2026).
+describe("suggest — real Vivino review shapes", () => {
+  it("treats a trailing run of clicked flavour tags as tags, not prose", () => {
+    const result = suggest(input("Amazing, different, great representation from Tuscany leather oak tobacco cherry chocolate"));
+    expect(result.analysis.flavorTags.slice(0, 3)).toEqual(["leather", "oak", "tobacco"]);
+    expect(result.candidate?.focus.kind).toBe("tags");
+    expect(result.comment).toMatch(/leather/);
+  });
+
+  it("does not mistake prose in the middle of a sentence for tags", () => {
+    const result = suggest(input("Quite acidic but the red cherry fruit balances it nicely."));
+    expect(result.analysis.flavorTags).toEqual([]);
+  });
+
+  it("prefers the reviewer's own words over clicked tags", () => {
+    const result = suggest(input("leather oak tobacco cherry\nOn the palate dry, strong tannins."));
+    expect(result.candidate?.focus.kind).not.toBe("tags");
+  });
+
+  it("responds to the occasion instead of skipping a story review", () => {
+    const result = suggest(input("Ordered by the glass as a Tuscany wine flight. So yummy I ordered a bottle after lol"));
+    expect(result.recommendation).toBe("ASK_SPECIFIC_QUESTION");
+    expect(result.candidate?.dimension).toBe("occasion");
+  });
+
+  it("responds to a first try", () => {
+    const result = suggest(input("This is my first try of super tuscan!! Very strong berries."));
+    expect(result.candidate?.concepts).toContain("first-time");
+    expect(result.comment).toMatch(/my first try of super tuscan/);
+  });
+
+  it("picks up a vintage comparison", () => {
+    const result = suggest(input("Of the 80s bottles I've had, this one even rivals 97, 01 and 04. Dusty plum."));
+    expect(result.recommendation).toBe("COMPARE_PERSPECTIVES");
+    expect(result.comment).toMatch(/rivals 97, 01 and 04/);
+  });
+
+  it("keeps the negation in 'not as good as'", () => {
+    const result = suggest(input("Not as good as the 2018"));
+    expect(result.comment).toMatch(/Not as good as the 2018/);
+    expect(result.comment).not.toMatch(/quite a claim/);
+  });
+
+  it("quotes a full cellaring tip, not a single word", () => {
+    const result = suggest(input("Very good now, but try to forget a bottle or two in the cellar for 8-10 years."));
+    expect(result.comment).toMatch(/forget a bottle or two in the cellar for 8-10 years/);
+  });
+
+  it("still skips pure praise", () => {
+    expect(suggest(input("Wow what a wine!!! 🍷")).recommendation).toBe("SKIP");
+  });
+});
+
+describe("suggest — reviews in other languages", () => {
+  it("finds tasting points in a German note and quotes them as written", () => {
+    const result = suggest(
+      input("Waldbeeren, Brombeeren, schwarze Kirschen und Tabak, würzig mit kräftigen dominanten Tanninen, anhaltend bis ins Finale"),
+    );
+    expect(result.recommendation).not.toBe("SKIP");
+    expect(result.comment).toMatch(/Kirschen|Tabak|Tanninen|anhaltend/);
+  });
+
+  it("finds tasting points in a Dutch note", () => {
+    expect(suggest(input("Zachte tannines, rood fruit en een lange afdronk.")).recommendation).not.toBe("SKIP");
+  });
+
+  it("picks up price-quality remarks in Spanish, German and Dutch", () => {
+    for (const text of ["Muy rico, buena relación calidad precio", "Super Preis-Leistung!", "Goede prijs-kwaliteit"]) {
+      expect(suggest(input(text)).candidate?.dimension, text).toBe("value");
+    }
+  });
+
+  it("still skips a toast", () => {
+    expect(suggest(input("Prost 🍷")).recommendation).toBe("SKIP");
   });
 });

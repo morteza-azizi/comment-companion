@@ -72,7 +72,37 @@ function insightFrames(kind: InsightKind, p: string, vintage?: number): string[]
         `When you say ${p}, what do you reach for instead?`,
         `Given ${p}, what would the ideal version look like for you?`,
       ];
+    case "occasion":
+      return [
+        `${p} sounds like a good way to meet this one. What else was open, and how did this compare?`,
+        `Did ${p} shape how it came across, or would it impress you anywhere?`,
+        `Nice setting: ${p}. Would you order it again, or was it more about the moment?`,
+      ];
+    case "first-time":
+      return [
+        `${p}, nice. What will you try next to compare it with?`,
+        `Since it was ${p}: did it match what you expected going in?`,
+        `${p} is a good place to start. What made you pick this one?`,
+      ];
     case "comparison":
+      if (/^.?not\b/i.test(p)) {
+        return [
+          `${p}, interesting. What was the main difference between the two for you?`,
+          `${p}: what did the other one have that this one lacked?`,
+        ];
+      }
+      if (/\bone of the (?:better|best)\b/i.test(p)) {
+        return [
+          `${p}: which ones would you put above it?`,
+          `${p} says a lot. What would you compare it with next?`,
+        ];
+      }
+      if (/\b(?:19|20)?\d{2}\b/.test(p) && /\b(?:rivals?|better than|as good as|on par with|up there with|compared)\b/i.test(p)) {
+        return [
+          `${p} is quite a claim. What set this year apart from those for you?`,
+          `Interesting that you put it next to ${p}. Which of those years would you open first today?`,
+        ];
+      }
       return [
         `You say ${p}. What was it that made you think of that?`,
         `Thinking about ${p}: where did the wine differ most from that for you?`,
@@ -115,6 +145,13 @@ function variantsFor(candidate: Candidate, input: ConversationInput): string[] {
       const specific = SINGLE_BY_THEME[focus.observation.theme];
       return [...(specific ? [specific(o)] : []), ...SINGLE_GENERIC.map((frame) => frame(o))];
     }
+    case "tags": {
+      const [a, b, c] = focus.tags.map(q);
+      return [
+        `Out of ${a}, ${b} and ${c}, which one came through most for you?`,
+        `${a}, ${b}, ${c}: which of those led, and which stayed in the background?`,
+      ];
+    }
     case "rating-gap": {
       const o = q(focus.observation.phrase);
       const direction = focus.reviewerRating < focus.average ? "below" : "above";
@@ -152,13 +189,162 @@ function variantsFor(candidate: Candidate, input: ConversationInput): string[] {
   }
 }
 
+// ---- remarks: a friendly reaction, no question ---------------------------
+// Same rule as the questions: only the reviewer's quoted words carry wine
+// detail, so a remark can never assert something the review did not say.
+
+function remarkInsight(kind: InsightKind, p: string): string[] {
+  switch (kind) {
+    case "pairing":
+      return [`${p}, that's a pairing worth remembering.`, `Good tip: ${p}.`];
+    case "value":
+      return [`${p}, good to know before buying.`, `Thanks for the note on value: ${p}.`];
+    case "aging":
+      return [`${p} is a useful pointer for anyone holding a bottle.`, `Good to have ${p} spelled out.`];
+    case "serving":
+      return [`${p} is a handy tip, thanks.`, `Noted: ${p}.`];
+    case "style":
+      return [`${p} is worth knowing about this one.`, `Good to see ${p} mentioned.`];
+    case "preference":
+      return [`Fair point: ${p}.`, `Honest take: ${p}.`];
+    case "comparison":
+      if (/^.?not\b/i.test(p)) return [`${p}, that's a useful comparison.`];
+      return [`${p} is quite a compliment.`, `${p}, that says a lot.`];
+    case "occasion":
+      return [`${p} sounds like a great way to meet this one.`, `${p}, what a setting.`];
+    case "first-time":
+      return [`${p}, what a place to start!`, `${p}, good choice for a first one.`];
+  }
+}
+
+function remarksFor(candidate: Candidate): string[] {
+  const focus = candidate.focus;
+  switch (focus.kind) {
+    case "contrast":
+      return [
+        `Interesting mix of ${q(focus.first.phrase)} and ${q(focus.second.phrase)} in your note.`,
+        `${q(focus.first.phrase)} against ${q(focus.second.phrase)} makes it sound like a wine with some tension.`,
+      ];
+    case "balance":
+      return [
+        `${q(focus.first.phrase)} together with ${q(focus.second.phrase)} sounds like a lovely combination.`,
+        `${q(focus.first.phrase)} and ${q(focus.second.phrase)} in one glass, nice combination.`,
+      ];
+    case "hedge":
+      return [`${q(focus.observation.phrase)} sounds hard to pin down, which is half the fun.`];
+    case "single":
+      return [
+        `${q(focus.observation.phrase)} is a nice detail to pick out.`,
+        `Good call on ${q(focus.observation.phrase)}, that's the kind of detail that helps.`,
+      ];
+    case "tags": {
+      const [a, b, c] = focus.tags.map(q);
+      return [`${a}, ${b} and ${c}, quite a line-up.`, `${a}, ${b} and ${c} sounds like plenty going on in the glass.`];
+    }
+    case "rating-gap":
+      return [
+        `Your ${focus.reviewerRating.toFixed(1)} next to a ${focus.average.toFixed(1)} average makes this note extra useful, especially with ${q(focus.observation.phrase)} in it.`,
+      ];
+    case "insight":
+    case "comparison":
+      return remarkInsight(focus.insight.kind, q(focus.insight.phrase));
+    case "my-note":
+      return [];
+  }
+}
+
+/** A short follow-up question to put after a remark. */
+function shortQuestionsFor(candidate: Candidate): string[] {
+  const focus = candidate.focus;
+  switch (focus.kind) {
+    case "contrast":
+      return ["Which side won in the end?", "Did one of them take over later?"];
+    case "balance":
+    case "tags":
+      return ["Which one led for you?", "Which one stayed with you longest?"];
+    case "hedge":
+      return ["Would you open another to decide?"];
+    case "single":
+      return ["Did it build over the glass?", "Was it there from the first sip?"];
+    case "rating-gap":
+      return ["What tipped it for you?"];
+    case "my-note":
+      return [];
+    case "insight":
+    case "comparison":
+      switch (focus.insight.kind) {
+        case "pairing":
+          return ["Would you pair it the same way again?"];
+        case "value":
+          return ["Would you buy it again at that price?"];
+        case "aging":
+          return ["How long would you give it?"];
+        case "serving":
+          return ["Did it keep getting better after that?"];
+        case "style":
+          return ["Is that a style you look for?"];
+        case "preference":
+          return ["What would you pick instead?"];
+        case "comparison":
+          return /\b(?:19|20)?\d{2}\b/.test(focus.insight.phrase)
+            ? ["Which of those years would you open first?"]
+            : ["What made you think of it?"];
+        case "occasion":
+          return ["Would you order it again?"];
+        case "first-time":
+          return ["What's next on your list?"];
+      }
+  }
+}
+
+/**
+ * How a comment is put together:
+ *   remark    a friendly reaction, no question
+ *   mix       a reaction plus one short question (default)
+ *   question  a single specific question (the original behaviour)
+ */
+export type Tone = "remark" | "mix" | "question";
+
+export const TONE_LABEL: Record<Tone, string> = {
+  remark: "Remark",
+  mix: "Remark + question",
+  question: "Question",
+};
+
+export interface WriteOptions {
+  tone?: Tone;
+  /** An opening line built from a page fact (see page-facts.ts). */
+  opener?: string;
+}
+
+function rotate<T>(items: readonly T[], start: number): T[] {
+  return items.map((_, index) => items[(start + index) % items.length] as T);
+}
+
 /**
  * All wording options for a candidate, in a deterministic order that starts
  * at a different frame for different reviews.
  */
-export function writeVariants(candidate: Candidate, input: ConversationInput): string[] {
-  const variants = variantsFor(candidate, input);
-  if (variants.length === 0) return [];
-  const start = Number.parseInt(hashString(`${reviewReference(input)}|${candidate.id}`), 36) % variants.length;
-  return variants.map((_, index) => variants[(start + index) % variants.length] as string);
+export function writeVariants(candidate: Candidate, input: ConversationInput, options: WriteOptions = {}): string[] {
+  const tone = options.tone ?? "question";
+  const seed = Number.parseInt(hashString(`${reviewReference(input)}|${candidate.id}`), 36);
+  const lead = options.opener ? `${options.opener} ` : "";
+
+  // My own note is already a statement: it is used as it is in every tone.
+  const questions = variantsFor(candidate, input);
+  const remarks = remarksFor(candidate);
+  if (candidate.focus.kind === "my-note" || remarks.length === 0 || tone === "question") {
+    if (questions.length === 0) return [];
+    return rotate(questions, seed % questions.length).map((text) => `${lead}${text}`);
+  }
+
+  const orderedRemarks = rotate(remarks, seed % remarks.length);
+  if (tone === "remark") return orderedRemarks.map((text) => `${lead}${text}`);
+
+  const follow = shortQuestionsFor(candidate);
+  if (follow.length === 0) return orderedRemarks.map((text) => `${lead}${text}`);
+  const orderedFollow = rotate(follow, seed % follow.length);
+  return orderedRemarks.flatMap((remark, i) =>
+    orderedFollow.map((_, j) => `${lead}${remark} ${orderedFollow[(i + j) % orderedFollow.length] as string}`),
+  );
 }

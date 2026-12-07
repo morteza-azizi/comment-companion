@@ -75,3 +75,16 @@ describe("HistoryStore", () => {
     expect(await store.save(sample)).toBe(false);
   });
 });
+
+describe("HistoryStore save failures", () => {
+  it("recognises a reloaded extension", async () => {
+    const store = new HistoryStore({
+      get: async () => undefined,
+      set: async () => {
+        throw new Error("Extension context invalidated.");
+      },
+    });
+    expect(await store.save(new InteractionHistory())).toBe(false);
+    expect(store.lastFailure).toBe("reloaded");
+  });
+});

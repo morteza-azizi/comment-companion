@@ -1,4 +1,6 @@
 import { RECOMMENDATION_LABEL } from "../domain/opportunity";
+import type { FactId } from "../domain/page-facts";
+import { TONE_LABEL, type Tone } from "../services/comment-writer";
 import { describeWine, type ConversationInput } from "../domain/wine-context";
 import { parseManualInput } from "../services/manual-input";
 import type { WorkspaceController } from "../services/workspace-controller";
@@ -53,6 +55,13 @@ button.btn:disabled { opacity: .5; cursor: default; }
 .msg { margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: #fff4e5; color: #7a4a00; font-size: 12px; }
 .msg.ok { background: #e8f5ec; color: #1f5a37; }
 .foot { margin-top: 10px; font-size: 11px; color: #888; }
+.seg { display: flex; gap: 0; margin-top: 8px; border: 1px solid var(--accent); border-radius: 8px; overflow: hidden; }
+.seg button { flex: 1; border: none; background: #fff; color: var(--accent); padding: 5px 4px; font: inherit; font-size: 12px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--accent); }
+.seg button.on { background: var(--accent); color: #fff; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; align-items: center; }
+.chip { border: 1px solid #ccc; background: #fafafa; color: #333; border-radius: 12px; padding: 2px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+.chip.on { border-color: var(--accent); background: #f8e9ec; color: var(--accent); font-weight: 600; }
 `;
 
 type Field = "wineName" | "producer" | "vintage" | "reviewText" | "reviewRating" | "myNote";
@@ -140,9 +149,19 @@ export function mountWorkspace(options: WorkspaceOptions): MountedWorkspace {
     }
     parsed.input.wine.grapes = base.wine.grapes;
     parsed.input.wine.ratingCount = base.wine.ratingCount;
+    parsed.input.wine.price = base.wine.price;
     parsed.input.review.url = base.review.url;
     if (parsed.warnings.length) status = { text: parsed.warnings.join(" ") };
     return parsed.input;
+  };
+
+  const restyle = async (change: { tone?: Tone; fact?: FactId | "none" }): Promise<void> => {
+    status = undefined;
+    dismissed = false;
+    editing = false;
+    await controller.restyle(change);
+    draft = controller.suggestion?.comment ?? "";
+    render();
   };
 
   const run = async (action: "analyze" | "angle"): Promise<void> => {
@@ -269,7 +288,34 @@ export function mountWorkspace(options: WorkspaceOptions): MountedWorkspace {
       panel.append(el("div", { className: "muted", textContent: "Same topic as a recent comment, but a different angle." }));
     }
 
-    const area = el("textarea", { className: "comment-box", value: draft, readOnly: !editing, rows: 4 });
+    // Tone: remark / remark + question / question.
+    panel.append(
+      el(
+        "div",
+        { className: "seg", title: "How the comment is put together" },
+        (Object.keys(TONE_LABEL) as Tone[]).map((tone) =>
+          el("button", {
+            className: tone === suggestion.tone ? "on" : "",
+            textContent: TONE_LABEL[tone],
+            onclick: () => void restyle({ tone }),
+          }),
+        ),
+      ),
+    );
+    // Page facts the comment can open with.
+    if (suggestion.facts.length) {
+      const chip = (label: string, fact: FactId | "none", on: boolean): HTMLElement =>
+        el("button", { className: `chip${on ? " on" : ""}`, textContent: label, onclick: () => void restyle({ fact }) });
+      panel.append(
+        el("div", { className: "chips" }, [
+          el("span", { className: "muted", textContent: "Open with:" }),
+          ...suggestion.facts.map((fact) => chip(fact.label, fact.id, suggestion.factId === fact.id)),
+          chip("none", "none", !suggestion.factId),
+        ]),
+      );
+    }
+
+    const area = el("textarea", { className: "comment-box", value: draft, readOnly: !editing, rows: 5 });
     area.addEventListener("input", () => {
       draft = area.value;
     });

@@ -40,6 +40,7 @@ export type Focus =
   | { kind: "hedge"; observation: Observation }
   | { kind: "balance"; first: Observation; second: Observation }
   | { kind: "single"; observation: Observation }
+  | { kind: "tags"; tags: string[] }
   | { kind: "insight"; insight: Insight }
   | { kind: "comparison"; insight: Insight }
   | { kind: "rating-gap"; observation: Observation; reviewerRating: number; average: number }
@@ -95,7 +96,11 @@ export function decideOpportunity(input: ConversationInput, analysis: ReviewAnal
   }
 
   const candidates = buildCandidates(input, analysis);
-  const hasSignal = analysis.observations.length > 0 || analysis.insights.length > 0 || analysis.comparisons.length > 0;
+  const hasSignal =
+    analysis.observations.length > 0 ||
+    analysis.insights.length > 0 ||
+    analysis.comparisons.length > 0 ||
+    analysis.flavorTags.length >= 3;
 
   if (!hasSignal && analysis.truncated) {
     return {
@@ -198,6 +203,24 @@ function buildCandidates(input: ConversationInput, analysis: ReviewAnalysis): Ca
   for (const insight of analysis.insights) {
     const dimension = INSIGHT_DIMENSION[insight.kind];
     const acknowledge = insight.kind === "aging" || insight.kind === "serving" || insight.kind === "style";
+    if (insight.kind === "occasion" || insight.kind === "first-time") {
+      found.push(
+        candidate({
+          type: "ASK_SPECIFIC_QUESTION",
+          dimension,
+          concepts: [dimension, insight.kind],
+          anchors: [insight.phrase],
+          angle: insight.kind === "first-time" ? `Their first time: ${quote(insight.phrase)}` : `Where they drank it: ${quote(insight.phrase)}`,
+          reason:
+            insight.kind === "first-time"
+              ? `The reviewer says this was a first (${quote(insight.phrase)}). People like talking about firsts, and asking what comes next is natural.`
+              : `The reviewer shares the moment (${quote(insight.phrase)}). That story is an easy, human way into a conversation.`,
+          focus: { kind: "insight", insight },
+          priority: 25,
+        }),
+      );
+      continue;
+    }
     found.push(
       candidate({
         type: acknowledge ? "ACKNOWLEDGE_INSIGHT" : "ASK_SPECIFIC_QUESTION",
@@ -254,6 +277,23 @@ function buildCandidates(input: ConversationInput, analysis: ReviewAnalysis): Ca
       }),
     );
   });
+
+  // Flavour tags the reviewer clicked: one light question about which led.
+  if (analysis.flavorTags.length >= 3) {
+    const picked = analysis.flavorTags.slice(0, 3);
+    found.push(
+      candidate({
+        type: "ASK_SPECIFIC_QUESTION",
+        dimension: "tasting",
+        concepts: ["flavour-tags", ...picked],
+        anchors: picked,
+        angle: `Which of the tagged flavours led (${picked.join(", ")})`,
+        reason: `The reviewer tagged several flavours (${picked.join(", ")}). Asking which one led is a light, specific opener.`,
+        focus: { kind: "tags", tags: picked },
+        priority: 55,
+      }),
+    );
+  }
 
   const gap = ratingGap(input);
   if (gap && analysis.observations.length > 0) {

@@ -14,6 +14,23 @@ export interface WineContext {
   /** Community average rating. */
   rating?: number;
   ratingCount?: number;
+  /** Price as the page shows it. Never estimated. */
+  price?: WinePrice;
+}
+
+export interface WinePrice {
+  amount: number;
+  /** ISO code ("EUR") where known. */
+  currency: string;
+}
+
+const CURRENCY_SYMBOL: Record<string, string> = { EUR: "€", USD: "$", GBP: "£" };
+
+/** "€18.84", or "34.50 CHF" for currencies without a common symbol. */
+export function formatPrice(price: WinePrice): string {
+  const amount = price.amount.toFixed(2);
+  const symbol = CURRENCY_SYMBOL[price.currency];
+  return symbol ? `${symbol}${amount}` : `${amount} ${price.currency}`;
 }
 
 /** What the reviewer wrote. */
@@ -48,6 +65,8 @@ export function describeWine(wine: WineContext): string {
     place || undefined,
     wine.grapes?.length ? wine.grapes.join(", ") : undefined,
     wine.rating !== undefined ? `avg ${wine.rating.toFixed(1)}` : undefined,
+    wine.ratingCount !== undefined ? `${wine.ratingCount} ratings` : undefined,
+    wine.price ? `avg price ${formatPrice(wine.price)}` : undefined,
   ].filter((part): part is string => Boolean(part));
   return pieces.join(" · ");
 }

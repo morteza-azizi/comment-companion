@@ -12,6 +12,7 @@ import { copyToClipboard, mountWorkspace, WORKSPACE_HOST_ID } from "../../ui/wor
 
 export class VivinoInjector {
   private static readonly COMMENT_WIDGET_SELECTOR = '[data-react-class="ActivityCommentsContainer"]';
+  private static readonly COMMUNITY_REVIEW_SELECTOR = '[data-testid="communityReview"]';
   private static readonly PROCESSED_ATTR = "data-wine-companion-processed";
   private static readonly LAUNCHER_ID = "wine-companion-launcher";
   private static triggerCounter = 0;
@@ -33,6 +34,7 @@ export class VivinoInjector {
 
   private static injectIntoExistingCards(): void {
     document.querySelectorAll(this.COMMENT_WIDGET_SELECTOR).forEach((widget) => this.injectTrigger(widget));
+    document.querySelectorAll(this.COMMUNITY_REVIEW_SELECTOR).forEach((card) => this.injectReviewTrigger(card));
   }
 
   private static observeForNewCards(): void {
@@ -64,6 +66,32 @@ export class VivinoInjector {
       this.openForCard(trigger, widget);
     });
     form.insertBefore(trigger, submitButton);
+  }
+
+  /** Public reviews on a wine page. The button goes next to "Like review". */
+  private static injectReviewTrigger(card: Element): void {
+    if (card.hasAttribute(this.PROCESSED_ATTR)) return;
+    card.setAttribute(this.PROCESSED_ATTR, "true");
+    const trigger = this.createButton("Wine conversation companion: decide whether and what to say about this review");
+    trigger.dataset.companionTriggerId = String(this.triggerCounter++);
+    Object.assign(trigger.style, { width: "28px", height: "28px", minWidth: "28px", flexShrink: "0", margin: "0 6px" });
+    trigger.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.closeIfOpenFor(trigger)) return;
+      const extraction = WinePageExtractor.extractFromCommunityReview(card);
+      const mounted = mountWorkspace({
+        controller: this.getController(),
+        initial: extraction.input,
+        missing: extraction.missing,
+        error: extraction.error,
+        anchor: trigger,
+      });
+      mounted.host.dataset.forTrigger = trigger.dataset.companionTriggerId ?? "";
+    });
+    const actions = card.querySelector("[class*='userActions']");
+    if (actions) actions.prepend(trigger);
+    else card.append(trigger);
   }
 
   private static openForCard(anchor: HTMLElement, widget: Element): void {
