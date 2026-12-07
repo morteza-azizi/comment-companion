@@ -82,13 +82,25 @@ export class HistoryStore {
     }
   }
 
+  /**
+   * Why the last save failed. "reloaded": the extension was reloaded or
+   * updated while this tab stayed open, so this page lost its connection.
+   */
+  public lastFailure?: "reloaded" | "other";
+
   /** Returns false when saving failed, so the caller can tell me. */
   public async save(history: InteractionHistory): Promise<boolean> {
     if (!this.store) return false;
     try {
       await this.store.set(HISTORY_KEY, history.toJSON());
+      this.lastFailure = undefined;
       return true;
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.lastFailure = /context invalidated|extension context|receiving end does not exist/i.test(message)
+        ? "reloaded"
+        : "other";
+      console.warn("[Wine companion] Saving history failed:", message);
       return false;
     }
   }

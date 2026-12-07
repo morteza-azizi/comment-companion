@@ -1,5 +1,5 @@
 import { detectGrapesInText } from "../domain/grapes";
-import type { ConversationInput, WineContext } from "../domain/wine-context";
+import type { ConversationInput, WineContext, WinePrice } from "../domain/wine-context";
 
 // Reads wine and review facts from Vivino pages. Vivino has no public API and
 // its markup can change, so every field is optional and anything that cannot
@@ -33,6 +33,8 @@ interface RawWine {
 
 export class WinePageExtractor {
   private static readonly CARD_SELECTOR = ".user-activity-item, .activity-card";
+  private static readonly NOT_A_NAME =
+    /^(?:e-?mail|share|delen|teilen|partager|compartir|condividi|facebook|twitter|x|whatsapp|pinterest|copy link|link|follow(?:ing)?|unfollow|volgen|folgen|like|liked|comment|comments|\d+)$/i;
 
   // Extracts one review card from an activity feed:
   //   .user-activity-item
@@ -60,7 +62,7 @@ export class WinePageExtractor {
     const ratingText = this.text(root.querySelector(".wine-rating .header-large.text-block"));
     raw.rating = ratingText && !this.isEmptyRating(ratingText) ? ratingText : null;
 
-    const wine = this.toWine(raw);
+    const wine = this.withPageNumbers(this.toWine(raw), root);
     const text = this.extractReviewText(root);
     const reviewerRating = this.parseRating(this.extractReviewerRating(root));
     const reviewerLink = this.findReviewerLink(root);
@@ -89,6 +91,49 @@ export class WinePageExtractor {
     };
   }
 
+  /**
+   * One public review on a wine page (`/w/<id>`, "Community reviews").
+   * Markup checked against a live, logged-out wine page in December 2026:
+   *   [data-testid="communityReview"]
+   *     [class*="ratingNumber"]        reviewer's score ("4.5")
+   *     p                              review text
+   *     a[href^="/users/"]             reviewer profile
+   *     [class*="userAlias"]           "Jason Hu (9906 ratings)"
+   * The wine itself comes from the page (JSON-LD and links).
+   */
+  public static extractFromCommunityReview(card: Element, doc: Document = document): ExtractionResult {
+    const pageWine = this.extractFromWinePage(doc);
+    // A wine page lists reviews of every vintage, so the page's vintage is
+    // only the reviewer's when the URL selects one (?year=2019).
+    const yearInUrl = /[?&]year=\d{4}/.test(doc.location?.search ?? "");
+    const wine = yearInUrl ? pageWine : { ...pageWine, vintage: undefined };
+    const paragraph = card.querySelector("p");
+    // innerText keeps line breaks (needed to spot flavour tags); jsdom lacks it.
+    const rawText = (paragraph as HTMLElement | null)?.innerText ?? paragraph?.textContent ?? "";
+    const text = rawText.trim().length >= 3 ? rawText.trim() : null;
+    const rating = this.parseRating(this.text(card.querySelector("[class*='ratingNumber']")));
+    const alias = this.text(card.querySelector("[class*='userAlias']"))?.replace(/\s*\(\d[\d,.\s]*ratings?\)\s*$/i, "");
+    const link = card.querySelector('a[href*="/users/"]');
+
+    const missing: string[] = [];
+    if (!wine.wineName) missing.push("wine name");
+    if (!text) missing.push("review text");
+    return {
+      ok: Boolean(text),
+      input: {
+        wine,
+        review: {
+          text: text ?? undefined,
+          rating,
+          reviewer: alias ?? undefined,
+          url: this.absoluteUrl(link?.getAttribute("href")),
+        },
+      },
+      missing,
+      error: text ? undefined : "This review has no text to read. Paste it instead.",
+    };
+  }
+
   /** Wine facts from a wine page (not a review). */
   public static extractFromWinePage(doc: Document = document): WineContext {
     const fromJsonLd = this.extractFromJsonLd(doc);
@@ -103,17 +148,80 @@ export class WinePageExtractor {
       rating: fromJsonLd.rating ?? fromState.rating ?? fromDom.rating,
       ratingCount: fromJsonLd.ratingCount ?? fromState.ratingCount,
     };
-    const wine = this.toWine(raw);
+    const wine = this.withPageNumbers(this.toWine(raw), doc.body ?? doc.documentElement);
     const grapes = this.grapesFromLinks(doc);
     return grapes.length > 0 ? { ...wine, grapes } : wine;
   }
 
-   // ---- card helpers -------------------------------------------------------
+   // ---- numbers shown next to a label ("AVG. PRICE 18,84 EUR") -------------
+
+  private static readonly PRICE_LABEL =
+    /^(?:avg\.?|average) price$|^gemiddelde prijs$|^(?:durchschnittspreis|durchschnittl\.? preis)$|^prix moyen$|^precio (?:medio|promedio)$|^prezzo medio$/i;
+  private static readonly RATING_LABEL =
+    /^(?:avg\.?|average) rating$|^gemiddelde (?:score|beoordeling)$|^durchschnittl(?:iche|\.)? bewertung$|^note moyenne$|^(?:valoraci[oó]n|puntuaci[oó]n) media$|^valutazione media$/i;
+
+  /** Adds price and rating count when the page shows them; leaves the rest alone. */
+  private static withPageNumbers(wine: WineContext, root: Element): WineContext {
+    const price = wine.price ?? this.labelledPrice(root);
+    const ratingCount = wine.ratingCount ?? this.labelledRatingCount(root);
+    return {
+      ...wine,
+      ...(price ? { price } : {}),
+      ...(ratingCount !== undefined ? { ratingCount } : {}),
+    };
+  }
+
+  /** The text around a short label element, walking up at most two levels. */
+  private static textAfterLabel(root: Element, label: RegExp): string[] {
+    const out: string[] = [];
+    for (const el of Array.from(root.querySelectorAll("*"))) {
+      if (el.children.length > 0) continue;
+      const own = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (!own || own.length > 30 || !label.test(own)) continue;
+      let node: Element | null = el.parentElement;
+      for (let level = 0; node && level < 2; level += 1, node = node.parentElement) {
+        const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
+        const index = text.toLowerCase().indexOf(own.toLowerCase());
+        const rest = index === -1 ? text : text.slice(index + own.length);
+        if (/\d/.test(rest)) {
+          out.push(rest.slice(0, 40));
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  private static labelledPrice(root: Element): WinePrice | undefined {
+    for (const rest of this.textAfterLabel(root, this.PRICE_LABEL)) {
+      const match = rest.match(/^\s*([€$£])?\s*(\d{1,5}(?:[.,]\d{1,2})?)\s*([A-Z]{3}|[€$£])?/);
+      if (!match?.[2]) continue;
+      const amount = Number.parseFloat(match[2].replace(",", "."));
+      const symbol = match[1] ?? match[3];
+      const currency = symbol === "€" ? "EUR" : symbol === "$" ? "USD" : symbol === "£" ? "GBP" : symbol;
+      if (Number.isFinite(amount) && amount > 0 && currency) return { amount, currency };
+    }
+    return undefined;
+  }
+
+  private static labelledRatingCount(root: Element): number | undefined {
+    for (const rest of this.textAfterLabel(root, this.RATING_LABEL)) {
+      const match = rest.match(/(\d[\d.,\s]*)\s*(?:ratings?|beoordelingen|bewertungen|notes|valoraciones|valutazioni)\b/i);
+      const count = match?.[1] ? Number.parseInt(match[1].replace(/[^\d]/g, ""), 10) : Number.NaN;
+      if (Number.isFinite(count)) return count;
+    }
+    return undefined;
+  }
+
+  // ---- card helpers -------------------------------------------------------
 
   private static findReviewerLink(root: Element): Element | null {
     for (const link of Array.from(root.querySelectorAll('a[href*="/users/"]'))) {
       if (link.closest(".wine-info, .wine-name, .comments__form")) continue;
-      if (this.text(link)) return link;
+      const label = this.text(link);
+      // Share and follow links can point at a user page too ("Email").
+      if (!label || this.NOT_A_NAME.test(label) || /share|mailto/i.test(link.getAttribute("href") ?? "")) continue;
+      return link;
     }
     return null;
   }

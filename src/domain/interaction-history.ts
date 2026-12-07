@@ -37,7 +37,7 @@ export const MAX_RECORDS = 500;
 
 const RECOMMENDATIONS = new Set<string>(Object.keys(RECOMMENDATION_LABEL));
 const ACTIONS = new Set<string>(["none", "copied", "edited_copied", "skipped"]);
-const DIMENSIONS = new Set<string>(["tasting", "food", "vintage", "value", "comparison", "aging", "preference", "style", "serving"]);
+const DIMENSIONS = new Set<string>(["tasting", "food", "vintage", "value", "comparison", "aging", "preference", "style", "serving", "occasion"]);
 
 export class InteractionHistory {
   private records: InteractionRecord[];

@@ -1,5 +1,7 @@
 import { InteractionHistory, summarizePatterns, type InteractionRecord } from "../domain/interaction-history";
 import { describeWine, reviewReference, type ConversationInput } from "../domain/wine-context";
+import type { FactId } from "../domain/page-facts";
+import type { Tone } from "./comment-writer";
 import { suggest, type Suggestion } from "./conversation-companion";
 import type { HistoryStore } from "./history-store";
 
@@ -24,6 +26,11 @@ export class WorkspaceController {
   public suggestion?: Suggestion;
   /** One-line message about storage or earlier use of this review. */
   public notice?: string;
+
+  /** How comments are put together. Kept across reviews on this page. */
+  public tone: Tone = "mix";
+  /** Which page fact to open with; undefined lets the tool pick. Reset per review. */
+  public fact?: FactId | "none";
 
   private shownIds: string[] = [];
   private loaded = false;
@@ -51,6 +58,17 @@ export class WorkspaceController {
     await this.init();
     this.input = input;
     this.shownIds = [];
+    this.fact = undefined;
+    return this.refresh();
+  }
+
+  /** Same angle, different tone or opening fact. */
+  public async restyle(change: { tone?: Tone; fact?: FactId | "none" }): Promise<Suggestion | undefined> {
+    if (!this.input || !this.suggestion) return undefined;
+    if (change.tone) this.tone = change.tone;
+    if ("fact" in change) this.fact = change.fact;
+    // Let the current angle be written again instead of skipped as "shown".
+    if (this.suggestion.candidate) this.shownIds = this.shownIds.filter((id) => id !== this.suggestion?.candidate?.id);
     return this.refresh();
   }
 
@@ -111,6 +129,8 @@ export class WorkspaceController {
       uses: this.history.pastUses(reference),
       skipIds: this.shownIds,
       now: this.now(),
+      tone: this.tone,
+      fact: this.fact,
     });
 
     if (suggestion.candidate) this.shownIds.push(suggestion.candidate.id);
@@ -146,7 +166,10 @@ export class WorkspaceController {
   private async persist(): Promise<void> {
     const saved = await this.deps.store.save(this.history);
     if (!saved && this.deps.store.persistent) {
-      this.notice = "Couldn't save your history this time.";
+      this.notice =
+        this.deps.store.lastFailure === "reloaded"
+          ? "The extension was updated since this page opened. Refresh the page (F5) so history can be saved again."
+          : "Couldn't save your history this time. Suggestions still work.";
     }
   }
 }
